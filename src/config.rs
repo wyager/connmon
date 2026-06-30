@@ -29,6 +29,8 @@ pub struct Config {
 #[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct IgnoreRule {
+    /// MAC address or prefix/wildcard pattern, e.g. `aa:bb:cc:dd:ee:ff`,
+    /// `8c:26:aa` (vendor/OUI prefix), or `aa:bb:*:*:cc:dd`.
     pub mac: Option<String>,
     pub hostname: Option<String>,
     pub ip: Option<String>,
@@ -37,20 +39,82 @@ pub struct IgnoreRule {
 }
 
 impl IgnoreRule {
+    /// A rule matches a device when *every* field it specifies matches (AND).
+    /// A rule with no fields matches nothing.
     fn matches(&self, device: &Device) -> bool {
-        let mac_match = match (&self.mac, device.mac) {
-            (Some(m), Some(dmac)) => m.parse::<Mac>().map(|m| m == dmac).unwrap_or(false),
-            _ => false,
-        };
-        let host_match = match (&self.hostname, &device.hostname) {
-            (Some(h), Some(dh)) => h.eq_ignore_ascii_case(dh),
-            _ => false,
-        };
-        let ip_match = match &self.ip {
-            Some(ip) => ip.parse::<IpAddr>().map(|ip| ip == device.ip).unwrap_or(false),
-            None => false,
-        };
-        mac_match || host_match || ip_match
+        let mut constrained = false;
+
+        if let Some(h) = &self.hostname {
+            constrained = true;
+            if !device.hostname.as_deref().is_some_and(|dh| h.eq_ignore_ascii_case(dh)) {
+                return false;
+            }
+        }
+        if let Some(m) = &self.mac {
+            constrained = true;
+            match (MacPattern::parse(m), device.mac) {
+                (Ok(pat), Some(dmac)) if pat.matches(dmac) => {}
+                _ => return false,
+            }
+        }
+        if let Some(ip) = &self.ip {
+            constrained = true;
+            if ip.parse::<IpAddr>().ok() != Some(device.ip) {
+                return false;
+            }
+        }
+
+        constrained
+    }
+
+    /// Validate the rule's fields, surfacing config typos at load time.
+    fn validate(&self) -> Result<()> {
+        if self.mac.is_none() && self.hostname.is_none() && self.ip.is_none() {
+            anyhow::bail!("ignore rule has no match fields (set mac, hostname, and/or ip)");
+        }
+        if let Some(m) = &self.mac {
+            MacPattern::parse(m).map_err(|e| anyhow::anyhow!("ignore rule mac {m:?}: {e}"))?;
+        }
+        if let Some(ip) = &self.ip {
+            ip.parse::<IpAddr>()
+                .map_err(|_| anyhow::anyhow!("ignore rule ip {ip:?} is not a valid address"))?;
+        }
+        Ok(())
+    }
+}
+
+/// A MAC matcher: per-octet exact bytes or `*` wildcards. Specifying fewer than
+/// six octets matches as a prefix (the remaining octets are unconstrained), so
+/// `8c:26:aa` matches an entire vendor (OUI) block.
+struct MacPattern {
+    octets: Vec<Option<u8>>,
+}
+
+impl MacPattern {
+    fn parse(s: &str) -> Result<Self, String> {
+        let mut octets = Vec::new();
+        for tok in s.split(':') {
+            let tok = tok.trim();
+            if tok == "*" {
+                octets.push(None);
+            } else {
+                let b = u8::from_str_radix(tok, 16)
+                    .map_err(|_| format!("invalid octet {tok:?}"))?;
+                octets.push(Some(b));
+            }
+        }
+        if octets.is_empty() || octets.len() > 6 {
+            return Err(format!("expected 1–6 colon-separated octets, got {}", octets.len()));
+        }
+        Ok(MacPattern { octets })
+    }
+
+    fn matches(&self, mac: Mac) -> bool {
+        let bytes = mac.octets();
+        self.octets
+            .iter()
+            .zip(bytes)
+            .all(|(pat, b)| pat.map_or(true, |p| p == b))
     }
 }
 
@@ -66,7 +130,12 @@ impl Config {
             Some(p) => {
                 let text =
                     std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-                toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))
+                let cfg: Config =
+                    toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+                for rule in &cfg.ignore {
+                    rule.validate().with_context(|| format!("in {}", p.display()))?;
+                }
+                Ok(cfg)
             }
             None => Ok(Config::default()),
         }
@@ -117,4 +186,65 @@ fn default_config_search() -> Vec<PathBuf> {
 
 fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::VlanId;
+
+    fn device(ip: &str, mac: &str, hostname: Option<&str>) -> Device {
+        Device {
+            ip: ip.parse().unwrap(),
+            mac: Some(mac.parse().unwrap()),
+            hostname: hostname.map(|s| s.to_owned()),
+            vlan: Some(VlanId(2)),
+        }
+    }
+
+    fn rule(mac: Option<&str>, hostname: Option<&str>, ip: Option<&str>) -> IgnoreRule {
+        IgnoreRule {
+            mac: mac.map(String::from),
+            hostname: hostname.map(String::from),
+            ip: ip.map(String::from),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn mac_pattern_exact_prefix_and_wildcard() {
+        let mac: Mac = "8c:26:aa:f0:06:89".parse().unwrap();
+        assert!(MacPattern::parse("8c:26:aa:f0:06:89").unwrap().matches(mac));
+        assert!(MacPattern::parse("8c:26:aa").unwrap().matches(mac)); // OUI prefix
+        assert!(MacPattern::parse("8c:26:*:f0:*:89").unwrap().matches(mac));
+        assert!(!MacPattern::parse("8c:26:ab").unwrap().matches(mac));
+        assert!(!MacPattern::parse("8c:26:aa:f0:06:88").unwrap().matches(mac));
+    }
+
+    #[test]
+    fn multiple_fields_are_anded() {
+        let dev = device("10.20.2.50", "8c:26:aa:f0:06:89", Some("Mac"));
+        // Both constraints hold -> match.
+        assert!(rule(Some("8c:26:aa"), Some("Mac"), None).matches(&dev));
+        // Hostname matches but MAC prefix does not -> no match (AND).
+        assert!(!rule(Some("de:76:be"), Some("Mac"), None).matches(&dev));
+        // MAC matches but hostname does not -> no match.
+        assert!(!rule(Some("8c:26:aa"), Some("iPhone"), None).matches(&dev));
+    }
+
+    #[test]
+    fn single_field_rules_still_match() {
+        let dev = device("10.20.2.50", "8c:26:aa:f0:06:89", Some("Mac"));
+        assert!(rule(None, Some("mac"), None).matches(&dev)); // case-insensitive
+        assert!(rule(None, None, Some("10.20.2.50")).matches(&dev));
+        assert!(!rule(None, None, Some("10.20.2.51")).matches(&dev));
+    }
+
+    #[test]
+    fn empty_rule_matches_nothing_and_is_invalid() {
+        let dev = device("10.20.2.50", "8c:26:aa:f0:06:89", Some("Mac"));
+        assert!(!rule(None, None, None).matches(&dev));
+        assert!(rule(None, None, None).validate().is_err());
+        assert!(rule(Some("zz:zz"), None, None).validate().is_err());
+    }
 }

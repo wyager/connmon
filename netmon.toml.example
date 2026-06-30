@@ -16,15 +16,24 @@
 # dns_ttl_days = 7
 
 # Devices you don't want to monitor — ones expected to make lots of random
-# connections (laptops, phones). Each rule matches by ANY field you set; MAC is
-# the most stable. Hidden by default; `netmon snapshot --all` shows them.
+# connections (laptops, phones). Hidden by default; `netmon snapshot --all`
+# shows them. Within one [[ignore]] rule, EVERY field you set must match (AND),
+# so add fields to be more specific. The `mac` field accepts a full address, a
+# vendor/OUI prefix, or per-octet `*` wildcards.
 [[ignore]]
 hostname = "my-laptop"
 note = "personal laptop — lots of expected traffic"
 
+# Match a whole vendor block (e.g. all Apple-OUI devices):
+# [[ignore]]
+# mac = "8c:26:aa"
+
+# Be very specific — this host, only if it's both named "Mac" and on this OUI:
+# [[ignore]]
+# hostname = "Mac"
+# mac = "8c:26:aa:*:*:*"
+
+# Or pin an exact device:
 # [[ignore]]
 # mac = "aa:bb:cc:dd:ee:ff"
-# note = "phone"
-
-# [[ignore]]
-# ip = "10.20.2.32"
+# ip  = "10.20.2.32"
