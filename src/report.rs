@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
+use chrono::{Local, TimeZone};
 use comfy_table::{Cell, ContentArrangement, Table};
 
 use crate::enrich::{Enrichment, OuiTable};
 use crate::identity::{Device, IdentityIndex};
-use crate::types::{Direction, WanFlow};
+use crate::store::{DestHistoryRow, DeviceRow};
+use crate::types::{Direction, VlanId, WanFlow};
 
 /// A device together with the distinct WAN destinations it talked to.
 pub struct DeviceFlows {
@@ -143,20 +145,117 @@ fn mac_label(d: &Device, oui: Option<&OuiTable>) -> String {
 }
 
 fn dest_label(ip: IpAddr, e: Option<&Enrichment>) -> String {
-    let Some(e) = e else {
-        return ip.to_string();
-    };
+    match e.map(dest_detail).filter(|d| !d.is_empty()) {
+        Some(detail) => format!("{ip}\n{detail}"),
+        None => ip.to_string(),
+    }
+}
+
+/// The enrichment portion of a destination cell ("org (ASxxx) [CC]" / PTR),
+/// without the IP. Shared by the live and history views.
+fn dest_detail(e: &Enrichment) -> String {
     let mut detail = e.label();
     if let Some(cc) = &e.country {
-        if !detail.is_empty() {
-            detail = format!("{detail} [{cc}]");
+        detail = if detail.is_empty() {
+            format!("[{cc}]")
         } else {
-            detail = format!("[{cc}]");
-        }
+            format!("{detail} [{cc}]")
+        };
     }
-    if detail.is_empty() {
-        ip.to_string()
+    detail
+}
+
+/// Render the device roster (`netmon devices`). `is_ignored` marks devices the
+/// configured ignore list would currently hide from live snapshots.
+pub fn render_devices(
+    rows: &[DeviceRow],
+    is_ignored: impl Fn(&DeviceRow) -> bool,
+    now: i64,
+) -> String {
+    let mut table = Table::new();
+    table.set_content_arrangement(ContentArrangement::Dynamic).set_header(vec![
+        "Device", "VLAN", "MAC", "Dests", "Snaps", "First seen", "Last seen", "Ign",
+    ]);
+    for row in rows {
+        let device = match &row.hostname {
+            Some(h) => format!("{h}\n{}", row.ip),
+            None => row.ip.clone(),
+        };
+        table.add_row(vec![
+            Cell::new(device),
+            Cell::new(vlan_cell(row.vlan)),
+            Cell::new(row.mac.clone().unwrap_or_default()),
+            Cell::new(row.dest_count.to_string()),
+            Cell::new(row.snapshots.to_string()),
+            Cell::new(fmt_datetime(row.first_seen)),
+            Cell::new(fmt_relative(row.last_seen, now)),
+            Cell::new(if is_ignored(row) { "*" } else { "" }),
+        ]);
+    }
+    table.to_string()
+}
+
+/// Render a device's destination history (`netmon history`). Rows are already
+/// ordered by device then most-recently-seen.
+pub fn render_history(rows: &[DestHistoryRow], now: i64) -> String {
+    let mut table = Table::new();
+    table.set_content_arrangement(ContentArrangement::Dynamic).set_header(vec![
+        "Device", "Destination", "Ports", "Proto", "Snaps", "First seen", "Last seen",
+    ]);
+    let mut last_device: Option<&str> = None;
+    for row in rows {
+        let device = if last_device == Some(row.device_ip.as_str()) {
+            String::new()
+        } else {
+            last_device = Some(row.device_ip.as_str());
+            row.device_ip.clone()
+        };
+        let e = Enrichment {
+            rdns: row.rdns.clone(),
+            asn: row.asn.map(|a| a as u32),
+            org: row.org.clone(),
+            country: row.country.clone(),
+        };
+        let detail = dest_detail(&e);
+        let dest = if detail.is_empty() {
+            row.dest_ip.clone()
+        } else {
+            format!("{}\n{detail}", row.dest_ip)
+        };
+        table.add_row(vec![
+            Cell::new(device),
+            Cell::new(dest),
+            Cell::new(row.ports.clone().unwrap_or_default()),
+            Cell::new(row.protos.clone().unwrap_or_default()),
+            Cell::new(row.snapshots.to_string()),
+            Cell::new(fmt_datetime(row.first_seen)),
+            Cell::new(fmt_relative(row.last_seen, now)),
+        ]);
+    }
+    table.to_string()
+}
+
+fn vlan_cell(vlan: Option<i64>) -> String {
+    vlan.map(|v| VlanId(v as u16).to_string()).unwrap_or_default()
+}
+
+fn fmt_datetime(ts: i64) -> String {
+    match Local.timestamp_opt(ts, 0).single() {
+        Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
+        None => ts.to_string(),
+    }
+}
+
+/// A compact "time since" string, e.g. `5m`, `3h`, `2d`.
+fn fmt_relative(ts: i64, now: i64) -> String {
+    let secs = (now - ts).max(0);
+    if secs < 60 {
+        "just now".to_owned()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
     } else {
-        format!("{ip}\n{detail}")
+        format!("{}d ago", secs / 86_400)
     }
 }

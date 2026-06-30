@@ -9,10 +9,11 @@ use clap::{Parser, Subcommand};
 use netmon::collect::{Collector, RawSnapshot, SshCollector};
 use netmon::config::Config;
 use netmon::enrich::{AsnTable, Enricher, OuiTable};
-use netmon::identity::IdentityIndex;
+use netmon::identity::{Device, IdentityIndex};
 use netmon::parse::{parse_arp, parse_dhcpd_conf, parse_leases, parse_states};
-use netmon::report::{build_summary, render, DeviceFlows};
-use netmon::store::Store;
+use netmon::report::{build_summary, render, render_devices, render_history, DeviceFlows};
+use netmon::store::{DeviceRow, Store};
+use netmon::types::VlanId;
 
 #[derive(Parser)]
 #[command(name = "netmon", about = "Summarize WAN connections made by internal network devices")]
@@ -33,8 +34,21 @@ enum Command {
     Snapshot(SnapshotArgs),
     /// Re-take a snapshot on an interval until interrupted.
     Watch(WatchArgs),
+    /// List every device ever recorded, from the history database.
+    Devices,
+    /// Show a device's destination history from the database (no SSH).
+    History(HistoryArgs),
     /// Download the offline enrichment data (ip2asn table and OUI table).
     UpdateData,
+}
+
+#[derive(clap::Args)]
+struct HistoryArgs {
+    /// Device to show: an IP, hostname, or MAC. Omit for all devices.
+    device: Option<String>,
+    /// Only include observations newer than this (e.g. 12h, 7d, 2w; "all" for no limit).
+    #[arg(long, default_value = "30d")]
+    since: String,
 }
 
 #[derive(clap::Args, Default)]
@@ -65,6 +79,8 @@ fn main() -> Result<()> {
         None => run_snapshot(&cfg, &host, &SnapshotArgs::default()),
         Some(Command::Snapshot(args)) => run_snapshot(&cfg, &host, &args),
         Some(Command::Watch(args)) => run_watch(&cfg, &host, &args),
+        Some(Command::Devices) => run_devices(&cfg),
+        Some(Command::History(args)) => run_history(&cfg, &args),
         Some(Command::UpdateData) => update_data(&cfg),
     }
 }
@@ -135,6 +151,80 @@ fn run_watch(cfg: &Config, host: &str, args: &WatchArgs) -> Result<()> {
         }
         std::thread::sleep(std::time::Duration::from_secs(args.interval));
     }
+}
+
+fn run_devices(cfg: &Config) -> Result<()> {
+    let store = Store::open(&cfg.db_path())?;
+    let rows = store.device_roster()?;
+    if rows.is_empty() {
+        println!("No devices recorded yet — run `netmon snapshot` first.");
+        return Ok(());
+    }
+    let now = chrono::Utc::now().timestamp();
+    let is_ignored = |row: &DeviceRow| {
+        device_from_row(row)
+            .map(|d| cfg.ignored(&d).is_some())
+            .unwrap_or(false)
+    };
+    println!("{} device(s) recorded\n", rows.len());
+    println!("{}", render_devices(&rows, is_ignored, now));
+    Ok(())
+}
+
+fn run_history(cfg: &Config, args: &HistoryArgs) -> Result<()> {
+    let store = Store::open(&cfg.db_path())?;
+    let now = chrono::Utc::now().timestamp();
+    let since_ts = match args.since.trim() {
+        "all" | "0" => 0,
+        s => now - parse_duration(s)?,
+    };
+
+    let rows = match &args.device {
+        Some(selector) => {
+            let ips = store.resolve_device(selector)?;
+            if ips.is_empty() {
+                bail!("no device in history matching {selector:?}");
+            }
+            let mut all = Vec::new();
+            for ip in &ips {
+                all.extend(store.device_history(Some(ip), since_ts)?);
+            }
+            all
+        }
+        None => store.device_history(None, since_ts)?,
+    };
+
+    if rows.is_empty() {
+        println!("No matching history in the selected window.");
+        return Ok(());
+    }
+    println!("{}", render_history(&rows, now));
+    Ok(())
+}
+
+fn device_from_row(row: &DeviceRow) -> Option<Device> {
+    Some(Device {
+        ip: row.ip.parse().ok()?,
+        mac: row.mac.as_deref().and_then(|m| m.parse().ok()),
+        hostname: row.hostname.clone(),
+        vlan: row.vlan.map(|v| VlanId(v as u16)),
+    })
+}
+
+/// Parse a duration like `45s`, `12h`, `7d`, `2w` (bare number = seconds).
+fn parse_duration(s: &str) -> Result<i64> {
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: i64 = num.parse().with_context(|| format!("invalid duration {s:?}"))?;
+    let mult = match unit {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 604_800,
+        other => bail!("unknown duration unit {other:?} (use s/m/h/d/w or 'all')"),
+    };
+    Ok(n * mult)
 }
 
 fn summarize(raw: &RawSnapshot) -> Vec<DeviceFlows> {
