@@ -1,0 +1,6 @@
+? (10.20.1.1) at 02:00:00:00:00:01 on ixl0 permanent [ethernet]
+? (10.20.2.50) at 02:00:00:00:02:50 on ixl0.2 expires in 1200 seconds [vlan]
+? (10.20.6.20) at 02:00:00:00:06:20 on ixl0.6 expires in 1000 seconds [vlan]
+? (10.20.7.30) at 02:00:00:00:07:30 on ixl0.7 expires in 900 seconds [vlan]
+? (10.20.4.5) at 02:00:00:00:04:05 on ixl0.4 expires in 600 seconds [vlan]
+? (10.20.6.99) at (incomplete) on ixl0.6 expired [vlan]

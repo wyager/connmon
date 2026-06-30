@@ -1,0 +1,26 @@
+[package]
+name = "netmon"
+version = "0.1.0"
+edition = "2021"
+description = "Observe and summarize WAN connections from internal network devices via a FreeBSD/pf router"
+
+[[bin]]
+name = "netmon"
+path = "src/main.rs"
+
+[lib]
+name = "netmon"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+dns-lookup = "2"
+comfy-table = "7"
+chrono = { version = "0.4", features = ["clock"] }
+
+[dev-dependencies]

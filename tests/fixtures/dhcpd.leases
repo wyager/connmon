@@ -1,0 +1,28 @@
+# The format of this file is documented in the dhcpd.leases(5) manual page.
+# Synthetic fixture data — not captured from any real network.
+
+lease 10.20.2.50 {
+  starts 1 2026/01/01 00:00:00;
+  ends 1 2026/01/01 02:00:00;
+  cltt 1 2026/01/01 00:00:00;
+  binding state active;
+  next binding state free;
+  hardware ethernet 02:00:00:00:02:50;
+  client-hostname "synth-laptop";
+}
+lease 10.20.6.20 {
+  starts 1 2026/01/01 00:00:00;
+  ends 1 2026/01/01 02:00:00;
+  cltt 1 2026/01/01 00:00:00;
+  binding state free;
+  hardware ethernet 02:00:00:00:06:20;
+  client-hostname "synth-camera";
+}
+lease 10.20.7.30 {
+  starts 1 2026/01/01 00:00:00;
+  ends 1 2026/01/01 02:00:00;
+  cltt 1 2026/01/01 00:00:00;
+  binding state active;
+  next binding state free;
+  hardware ethernet 02:00:00:00:07:30;
+}

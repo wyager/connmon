@@ -1,0 +1,30 @@
+# netmon configuration. Copy to `netmon.toml` (cwd) or
+# `~/.config/netmon/config.toml`. Every field is optional.
+
+# Router to SSH into (read-only commands). Default: "asbestos".
+# host = "asbestos"
+
+# Where the SQLite history/cache db and offline data live.
+# data_dir = "~/.local/share/netmon"   # (shell ~ is NOT expanded; use a full path)
+# db_path  = "/full/path/netmon.db"
+
+# Override only if the router differs from the asbestos defaults.
+# leases_path     = "/var/db/dhcpd/var/db/dhcpd/dhcpd.leases"
+# dhcpd_conf_path = "/usr/local/etc/dhcpd.conf"
+
+# How long a cached reverse-DNS / ASN result stays fresh.
+# dns_ttl_days = 7
+
+# Devices you don't want to monitor — ones expected to make lots of random
+# connections (laptops, phones). Each rule matches by ANY field you set; MAC is
+# the most stable. Hidden by default; `netmon snapshot --all` shows them.
+[[ignore]]
+hostname = "my-laptop"
+note = "personal laptop — lots of expected traffic"
+
+# [[ignore]]
+# mac = "aa:bb:cc:dd:ee:ff"
+# note = "phone"
+
+# [[ignore]]
+# ip = "10.20.2.32"
